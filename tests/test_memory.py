@@ -332,6 +332,60 @@ class TestThreadMemoryAndIsolation(unittest.TestCase):
         self.assertNotEqual(old_id, new_id)
         self.assertEqual(session.get_history(), [])
 
+    def test_course_thread_recall_without_unnecessary_api_calls_and_next_turn_recovery(
+        self,
+    ) -> None:
+        model = _ContextAwareModel()
+        graph, _, fc = self._build_memory_graph(model)
+        course_thread = ChatSession(graph, thread_id="crypto-thread-1")
+
+        # Turn 1 fetches BTC; Turn 2 asks a simple recall question (no new tool call).
+        course_thread.send("Give me BTC price and supply.")
+        self.assertEqual(fc.data_calls, ["BTC"])
+        course_thread.send("Which one was stronger again?")
+        self.assertEqual(fc.data_calls, ["BTC"])
+
+        # After a recursion-limit failure, the next user turn remains usable.
+        class _FailThenRecoverModel:
+            def __init__(self) -> None:
+                self.fail_mode = True
+                self.seq = 0
+
+            def bind_tools(self, tools: list[Any]) -> _FailThenRecoverModel:
+                return self
+
+            def invoke(self, messages: list[Any]) -> AIMessage:
+                if self.fail_mode:
+                    self.seq += 1
+                    return AIMessage(
+                        content="",
+                        tool_calls=[
+                            {
+                                "name": "crypto_data_tool",
+                                "args": {"symbol": "BTC"},
+                                "id": f"rec_{self.seq}",
+                            }
+                        ],
+                    )
+                return AIMessage(content="Next turn succeeded cleanly.")
+
+        rec_model = _FailThenRecoverModel()
+        rec_graph, _, _ = self._build_memory_graph(
+            rec_model,
+            max_tool_calls_per_turn=20,
+        )
+        session = ChatSession(rec_graph, thread_id="recover-thread", recursion_limit=3)
+        failed = session.send("Trigger limit")
+        self.assertEqual(failed.get("limit_exceeded"), "recursion_limit")
+        self.assertFalse(has_unresolved_tool_calls(session.get_history()))
+
+        rec_model.fail_mode = False
+        recovered = session.send("Are you still usable?")
+        self.assertEqual(
+            recovered["messages"][-1].content,
+            "Next turn succeeded cleanly.",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -2,17 +2,13 @@
 
 Run via ``python -m crypto_agent``.
 
-Design guarantees:
-- Validates configuration once, constructs provider clients and the in-memory
-  LangGraph workflow once, and keeps the checkpointer alive for the CLI lifetime.
-- Sends only the new ``HumanMessage`` each turn using the active thread config.
-- Extracts and displays only the final visible AI text from the current turn,
-  skipping tool requests, tool messages, traces, hidden reasoning, and stale
-  answers from earlier turns.
-- Handles startup failures with a clear nonzero exit code and recoverable turn
-  errors without dumping stack traces or secrets.
-- Supports full dependency injection for input, output, error stream, settings,
-  and graph so every path is testable offline.
+Supported interactive commands:
+    /help      Show available commands.
+    /new       Start a fresh, isolated conversation thread.
+    /clear     Clear terminal screen without deleting conversation memory.
+    /history   Show sanitized questions and final answers for the active thread.
+    /tools     List the registered tools and their purposes.
+    /exit      Exit the application cleanly (also ``exit``, ``quit``, Ctrl+C, Ctrl+D).
 """
 
 from __future__ import annotations
@@ -40,8 +36,12 @@ from crypto_agent.providers import (
 )
 from crypto_agent.tools import create_crypto_tools
 
-EXIT_COMMANDS = frozenset({"exit", "quit"})
+EXIT_COMMANDS = frozenset({"exit", "quit", "/exit"})
+HELP_COMMAND: str = "/help"
 NEW_THREAD_COMMAND: str = "/new"
+CLEAR_COMMAND: str = "/clear"
+HISTORY_COMMAND: str = "/history"
+TOOLS_COMMAND: str = "/tools"
 
 EMPTY_RESPONSE_RETRY_MESSAGE: str = (
     "I did not receive a final answer for that turn. Please try asking again."
@@ -49,10 +49,28 @@ EMPTY_RESPONSE_RETRY_MESSAGE: str = (
 
 WELCOME_BANNER_TEMPLATE: str = (
     "Crypto Market Analysis AI Agent\n"
-    "Model: {model}\n"
-    "Note: NewsAPI Developer data may be delayed up to 24 hours; "
+    "Powered by LangGraph and OpenAI (Model: {model})\n"
+    "Market research and cryptocurrency news assistant.\n"
+    "Note: NewsAPI Developer data may be delayed up to {delay_hours} hours; "
     "conversation memory lasts until exit.\n"
-    "Commands: /new (fresh conversation), exit or quit (Ctrl+C / Ctrl+D to exit)."
+    "Type /help to view commands. Type exit or quit (or Ctrl+C / Ctrl+D) to close."
+)
+
+HELP_TEXT: str = (
+    "Available commands:\n"
+    "  /help     Show available commands\n"
+    "  /new      Start a fresh conversation thread\n"
+    "  /clear    Clear terminal output without deleting memory\n"
+    "  /history  Show questions and final answers for the active thread\n"
+    "  /tools    List registered research tools and their purposes\n"
+    "  /exit     Exit the application (also: exit, quit, Ctrl+C, Ctrl+D)"
+)
+
+TOOLS_SUMMARY_TEXT: str = (
+    "Registered tools:\n"
+    "  1. crypto_list_tool  - Discover supported cryptocurrency symbols and names\n"
+    "  2. crypto_data_tool  - Retrieve current market metrics for a single ticker\n"
+    "  3. crypto_news_tool  - Retrieve recent English crypto news (modes: top, latest, relevant, popular)"
 )
 
 
@@ -105,6 +123,23 @@ def _extract_visible_text(content: Any) -> str:
     return ""
 
 
+def format_thread_history(messages: Sequence[BaseMessage]) -> str:
+    """Format sanitized user questions and final assistant answers for one thread."""
+    entries: list[str] = []
+    for msg in messages:
+        if isinstance(msg, HumanMessage):
+            text = _extract_visible_text(msg.content)
+            if text:
+                entries.append(f"You: {text}")
+        elif isinstance(msg, AIMessage) and not getattr(msg, "tool_calls", None):
+            text = _extract_visible_text(msg.content)
+            if text:
+                entries.append(f"Assistant: {text}")
+    if not entries:
+        return "No conversation history in the active thread yet."
+    return "\n".join(entries)
+
+
 def format_recoverable_error(exc: Exception) -> str:
     """Convert runtime exceptions into safe, user-friendly terminal messages."""
     if isinstance(exc, GraphRecursionError):
@@ -155,12 +190,31 @@ def format_recoverable_error(exc: Exception) -> str:
 
 def build_runtime_graph(settings: Settings) -> Any:
     """Construct providers, tools, analyst, and ``react_graph_memory`` once."""
-    freecrypto_client = FreeCryptoClient(token=settings.freecrypto_token)
-    news_client = NewsAPIClientAdapter(api_key=settings.newsapi_key)
-    tools = create_crypto_tools(freecrypto_client, news_client)
+    freecrypto_client = FreeCryptoClient(
+        token=settings.freecrypto_token,
+        timeout=settings.http_timeout,
+    )
+    news_client = NewsAPIClientAdapter(
+        api_key=settings.newsapi_key,
+        timeout=settings.http_timeout,
+    )
+    tools = create_crypto_tools(
+        freecrypto_client,
+        news_client,
+        news_max_items_limit=settings.news_max_items,
+        news_delay_hours=settings.news_delay_hours,
+    )
     analyst = build_analyst(settings, tools)
-    react_graph_memory, _ = compile_react_graph_memory(analyst)
+    react_graph_memory, _ = compile_react_graph_memory(
+        analyst,
+        max_tool_calls_per_turn=settings.max_tool_calls,
+    )
     return react_graph_memory
+
+
+def _default_clear_screen() -> None:
+    """Clear terminal output using ANSI escape codes without touching memory."""
+    print("\033[2J\033[H", end="", flush=True)
 
 
 def run_cli(
@@ -168,11 +222,12 @@ def run_cli(
     input_fn: Callable[[str], str] = input,
     output_fn: Callable[[str], None] = print,
     error_fn: Callable[[str], None] | None = None,
+    clear_fn: Callable[[], None] = _default_clear_screen,
     settings: Settings | None = None,
     settings_loader: Callable[[], Settings] = load_settings,
     graph: Any | None = None,
     session: ChatSession | None = None,
-    recursion_limit: int = DEFAULT_RECURSION_LIMIT,
+    recursion_limit: int | None = None,
 ) -> int:
     """Run the interactive terminal chat loop.
 
@@ -192,6 +247,16 @@ def run_cli(
             err("Startup failed while loading configuration.")
             return 1
 
+    resolved_recursion_limit = (
+        recursion_limit
+        if recursion_limit is not None
+        else (
+            active_settings.graph_recursion_limit
+            if active_settings is not None
+            else DEFAULT_RECURSION_LIMIT
+        )
+    )
+
     active_session = session
     if active_session is None:
         active_graph = graph
@@ -204,11 +269,19 @@ def run_cli(
                 return 1
         active_session = ChatSession(
             active_graph,
-            recursion_limit=recursion_limit,
+            recursion_limit=resolved_recursion_limit,
         )
 
     model_label = active_settings.model if active_settings is not None else "configured"
-    output_fn(WELCOME_BANNER_TEMPLATE.format(model=model_label))
+    delay_hours = (
+        active_settings.news_delay_hours if active_settings is not None else 24
+    )
+    output_fn(
+        WELCOME_BANNER_TEMPLATE.format(
+            model=model_label,
+            delay_hours=delay_hours,
+        )
+    )
 
     while True:
         try:
@@ -226,9 +299,25 @@ def run_cli(
             output_fn("Goodbye.")
             return 0
 
+        if lowered == HELP_COMMAND:
+            output_fn(HELP_TEXT)
+            continue
+
         if lowered == NEW_THREAD_COMMAND:
             active_session.new_thread()
             output_fn("Started a new conversation thread.")
+            continue
+
+        if lowered == CLEAR_COMMAND:
+            clear_fn()
+            continue
+
+        if lowered == HISTORY_COMMAND:
+            output_fn(format_thread_history(active_session.get_history()))
+            continue
+
+        if lowered == TOOLS_COMMAND:
+            output_fn(TOOLS_SUMMARY_TEXT)
             continue
 
         try:

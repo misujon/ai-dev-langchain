@@ -192,6 +192,90 @@ class TestFourDemoScenarios(unittest.TestCase):
         self.assertIn("95250.5", outcome["final_response"])
         self.assertIn("3420.25", outcome["final_response"])
 
+    def test_case_xrp_doge_runs_both_data_and_news_with_detailed_trace(self) -> None:
+        outcome = run_demo_case("xrp-doge", live=False, detailed=True)
+
+        self.assertEqual(outcome["mode"], "offline_fixture")
+        self.assertEqual(outcome["tool_call_count"], 4)
+        self.assertGreaterEqual(outcome["duration_ms"], 0.0)
+        tool_entries = [t for t in outcome["trace"] if t["type"] == "ToolMessage"]
+        self.assertEqual(len(tool_entries), 4)
+        self.assertTrue(all("payload" in t for t in tool_entries))
+        self.assertIn("XRP", outcome["final_response"])
+        self.assertIn("DOGE", outcome["final_response"])
+        self.assertIn("2.35", outcome["final_response"])
+        self.assertIn("0.34", outcome["final_response"])
+
+    def test_conceptual_question_answers_without_tool_calls(self) -> None:
+        fc = FreeCryptoClient(
+            token=SYNTHETIC_SETTINGS.freecrypto_token,
+            session=_RoutingHttpSession(lambda u, p: _FakeHttpResponse(json_data=[])),
+        )
+        news = NewsAPIClientAdapter(
+            api_key=SYNTHETIC_SETTINGS.newsapi_key,
+            client=_FakeNewsBackend(lambda kw: {"status": "ok", "articles": []}),
+        )
+        tools = create_crypto_tools(fc, news)
+
+        class _DirectConceptModel:
+            def bind_tools(self, t: list[Any]) -> _DirectConceptModel:
+                return self
+
+            def invoke(self, messages: list[Any]) -> AIMessage:
+                return AIMessage(
+                    content=(
+                        "Market capitalization is the current coin price multiplied "
+                        "by its circulating supply."
+                    ),
+                    usage_metadata={
+                        "input_tokens": 25,
+                        "output_tokens": 14,
+                        "total_tokens": 39,
+                    },
+                )
+
+        analyst = build_analyst(
+            SYNTHETIC_SETTINGS,
+            tools,
+            chat_model=_DirectConceptModel(),
+        )
+        graph = compile_react_graph(analyst, checkpointer=None)
+        result = invoke_graph(
+            graph,
+            [HumanMessage(content="What is market capitalization?")],
+        )
+
+        self.assertFalse(any(isinstance(m, ToolMessage) for m in result["messages"]))
+        self.assertIn("circulating supply", extract_final_text(result["messages"]))
+        usage = demo.extract_token_usage(result["messages"])
+        self.assertEqual(
+            usage, {"input_tokens": 25, "output_tokens": 14, "total_tokens": 39}
+        )
+
+    def test_invalid_symbol_returns_friendly_error_without_fabricated_price(
+        self,
+    ) -> None:
+        outcome = run_demo_case(
+            "data",
+            live=False,
+            chat_model=_ScriptedScenarioModel(
+                initial_calls=[
+                    {
+                        "name": "crypto_data_tool",
+                        "args": {"symbol": "UNSUPPORTEDCOIN"},
+                        "id": "bad_sym_1",
+                    }
+                ],
+                responder=lambda docs: (
+                    f"Symbol unsupported ({docs[0]['error_code']}); no price available."
+                ),
+            ),
+        )
+        tool_entries = [t for t in outcome["trace"] if t["type"] == "ToolMessage"]
+        self.assertFalse(tool_entries[0]["status"])
+        self.assertEqual(tool_entries[0]["error_code"], "empty_result")
+        self.assertIn("no price available", outcome["final_response"].lower())
+
 
 class TestFailureAndAdversarialScenarios(unittest.TestCase):
     """Verify failure handling, edge cases, and zero fabricated fallbacks."""

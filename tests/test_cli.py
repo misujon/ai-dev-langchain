@@ -168,6 +168,52 @@ class TestCliExitsAndCommands(unittest.TestCase):
         self.assertEqual(len(second_turn_input), 2)
         self.assertEqual(second_turn_input[1].content, "Which coin did I ask about?")
 
+    def test_help_clear_history_tools_and_slash_exit_commands(self) -> None:
+        model = _SequenceGraphModel(
+            [
+                AIMessage(content="BTC is at 95000.0 USD."),
+                AIMessage(content="Still remembers BTC after /clear."),
+            ]
+        )
+        graph = _make_memory_graph(model)
+        outputs: list[str] = []
+        cleared_count = 0
+
+        def fake_clear() -> None:
+            nonlocal cleared_count
+            cleared_count += 1
+
+        code = run_cli(
+            input_fn=_ScriptedInput(
+                [
+                    "/help",
+                    "/tools",
+                    "Give me BTC data.",
+                    "/history",
+                    "/clear",
+                    "Follow-up after clear",
+                    "/exit",
+                ]
+            ),
+            output_fn=outputs.append,
+            error_fn=outputs.append,
+            clear_fn=fake_clear,
+            settings=SYNTHETIC_SETTINGS,
+            graph=graph,
+        )
+
+        self.assertEqual(code, 0)
+        self.assertEqual(cleared_count, 1)
+        joined = "\n".join(outputs)
+        self.assertIn("Available commands:", joined)
+        self.assertIn("crypto_list_tool", joined)
+        self.assertIn("crypto_data_tool", joined)
+        self.assertIn("crypto_news_tool", joined)
+        self.assertIn("You: Give me BTC data.", joined)
+        self.assertIn("Assistant: BTC is at 95000.0 USD.", joined)
+        # /clear must NOT delete conversation memory: turn 2 still sees turn 1 history.
+        self.assertGreater(len(model.seen_histories[1]), 2)
+
 
 class TestCliRenderingAndErrorRecovery(unittest.TestCase):
     """Verify current-turn extraction, empty output, failures, and retries."""

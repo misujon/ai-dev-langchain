@@ -2,43 +2,51 @@
 
 A modular, tested Python CLI research assistant built with **LangChain**, **LangGraph**, **OpenAI** (Responses API), **FreeCryptoAPI**, and **NewsAPI**.
 
-It retrieves supported coin listings, current market metrics, and dated news articles, synthesizes evidence-backed explanations (clearly separating observations from interpretation), and remembers follow-up questions within a conversation thread. Price forecasts, trade execution, wallets, and personalized buy/sell advice are explicitly out of scope.
+## Business Objective
+
+Provide an evidence-based cryptocurrency market research assistant that dynamically selects tools to retrieve supported coin listings, current market metrics, and dated news articles, explains findings clearly (separating factual observations from interpretation), and maintains multi-turn context within a conversation thread.
+
+Price forecasts, trade execution, wallets, and personalized buy/sell recommendations are explicitly out of scope.
 
 ---
 
-## Project Structure
+## Technology Stack & Architecture
+
+- **Orchestration:** Explicit two-node LangGraph ReAct workflow (`StateGraph(MessagesState)`, `START`, `END`, `ToolNode`, `tools_condition`, `InMemorySaver`).
+- **LLM & Tools:** `langchain-openai` (`ChatOpenAI`, Responses API) and `langchain-core` (`@tool`, `SystemMessage`, `HumanMessage`).
+- **External APIs:** `requests` (FreeCryptoAPI v1) and `newsapi-python` (`NewsApiClient` with timeout-bounded `TimeoutSession`).
+- **Config & Quality:** `python-dotenv` (`load_dotenv(override=False)`), `pytest`, and `ruff`.
 
 ```text
 crypto_agent/
 ├── __init__.py       # Package exports (no import-time clients or .env reads)
 ├── __main__.py       # Entry point: python -m crypto_agent
-├── config.py         # Settings validation, secret redaction, --check CLI
-├── providers.py      # Injectable FreeCryptoAPI, NewsAPI, and OpenAI adapters
-├── tools.py          # Three validated @tool wrappers returning strict JSON
-├── analyst.py        # SystemMessage rules, ChatOpenAI setup, single bind_tools
+├── config.py         # Settings validation, optional runtime knobs, secret redaction, --check CLI
+├── providers.py      # Injectable FreeCryptoAPI, NewsAPI (mode mapping), and OpenAI adapters
+├── tools.py          # Three validated @tool wrappers returning strict RFC 8259 JSON
+├── analyst.py        # Centralized SystemMessage rules, ChatOpenAI setup, single bind_tools
 ├── graph.py          # Explicit two-node ReAct graph, bounds, InMemorySaver & ChatSession
-└── cli.py            # Resilient interactive terminal chat loop
+└── cli.py            # Resilient interactive terminal chat (/help, /new, /clear, /history, /tools, /exit)
 scripts/
+├── __init__.py
 ├── check_apis.py     # Manual live provider probes (list, data, news, model)
-├── render_graph.py   # Offline Mermaid export to docs/graph.mmd
-└── demo.py           # One-turn stateless demo (--case, --trace, optional --live)
+├── render_graph.py   # Offline Mermaid export (docs/graph.mmd) & optional local --png
+└── demo.py           # One-turn stateless demo (list, data, news, compare, xrp-doge; --trace, --detailed, --live)
 tests/
 ├── conftest.py       # Offline socket block, .env read block, dummy settings
-└── test_*.py         # Automated offline test suite
+└── test_*.py         # Automated offline unit, scenario, memory, CLI, and guard tests
 docs/
 ├── Antigravity_Guide.md
 ├── Crypto_Agent_Plan.pdf
 ├── graph.mmd         # Exported LangGraph Mermaid diagram
-└── verification.md   # Offline & manual live verification record
+└── verification.md   # Requirement-by-requirement verification record
 ```
 
 ---
 
-## Virtual Environment & Dependencies
+## Prerequisites & Dependency Installation
 
-Use your existing activated virtual environment from the project root.
-
-### Verify Your Interpreter
+Use your existing activated virtual environment from the project root (Python 3.11+ recommended; verified on Python 3.15.2).
 
 **macOS / Linux:**
 ```bash
@@ -54,9 +62,7 @@ python -c "import sys; print(sys.executable); print(sys.prefix != sys.base_prefi
 python -m pip --version
 ```
 
-### Install Dependencies Manually
-
-Review `requirements.txt` and `requirements-dev.txt`, then install:
+Install runtime and development dependencies manually after reviewing `requirements.txt` and `requirements-dev.txt`:
 
 ```bash
 python -m pip install -r requirements-dev.txt
@@ -64,7 +70,6 @@ python -m pip check
 ```
 
 ### Resolved Tested Versions (Python 3.15.2)
-
 - `langgraph==1.3.6`
 - `langchain-core==1.9.6`
 - `langchain-openai==1.8.11`
@@ -74,10 +79,7 @@ python -m pip check
 - `pytest==9.2.0`
 - `ruff==0.17.8`
 
-### Creating a Reproducible Lock File (Manual)
-
-To capture a clean project-only lock file (without unrelated global packages or private index URLs) after all tests pass:
-
+### Reproducible Lock File (Optional Manual Step)
 ```bash
 # macOS / Linux
 python -m venv /tmp/crypto_agent_lock_venv
@@ -86,30 +88,28 @@ python -m venv /tmp/crypto_agent_lock_venv
 rm -rf /tmp/crypto_agent_lock_venv
 ```
 
-```powershell
-# Windows (PowerShell)
-python -m venv $env:TEMP\crypto_agent_lock_venv
-& "$env:TEMP\crypto_agent_lock_venv\Scripts\python.exe" -m pip install -r requirements.txt
-& "$env:TEMP\crypto_agent_lock_venv\Scripts\python.exe" -m pip freeze --exclude-editable | Out-File -Encoding ascii requirements.lock.txt
-Remove-Item -Recurse -Force $env:TEMP\crypto_agent_lock_venv
-```
-
 ---
 
-## Configuration & Model Override
+## Environment & OpenAI Model Configuration
 
-Copy `.env.example` to `.env` locally (never commit `.env`):
+Copy `.env.example` to `.env` locally (never commit `.env` to Git):
 
-| Variable | Required | Default | Purpose |
+| Variable | Required | Default | Description |
 | --- | --- | --- | --- |
-| `OPENAI_API_KEY` | Yes (nonblank) | — | OpenAI API key for `ChatOpenAI` |
-| `FREECRYPTO_TOKEN` | Yes (nonblank) | — | Bearer token for FreeCryptoAPI v1 |
-| `NEWSAPI_KEY` | Yes (nonblank) | — | API key for NewsAPI `get_everything` |
+| `OPENAI_API_KEY` | Yes | — | OpenAI API key for `ChatOpenAI` |
+| `FREECRYPTO_TOKEN` | Yes | — | Bearer token for FreeCryptoAPI v1 |
+| `NEWSAPI_KEY` | Yes | — | API key for NewsAPI `get_everything` |
 | `OPENAI_MODEL` | No | `gpt-6-luna` | OpenAI model ID (never silently substituted) |
+| `OPENAI_TIMEOUT` | No | `45` | `ChatOpenAI` request timeout in seconds |
+| `HTTP_TIMEOUT` | No | `30` | HTTP timeout in seconds for FreeCryptoAPI and NewsAPI |
+| `MAX_TOOL_CALLS` | No | `8` | Per-turn cap on total tool calls (counting parallel calls) |
+| `GRAPH_RECURSION_LIMIT` | No | `12` | LangGraph `recursion_limit` per turn |
+| `NEWS_DEFAULT_LIMIT` | No | `5` | Default article limit for news queries |
+| `NEWS_MAX_ITEMS` | No | `10` | Upper bound on articles returned by `crypto_news_tool` |
+| `NEWS_DELAY_HOURS` | No | `24` | Disclosed developer-plan news delay in hours |
+| `DEBUG` | No | `false` | Optional debug flag |
 
-At runtime, `crypto_agent.config` calls `load_dotenv(override=False)`, so exported shell variables take precedence over `.env`. To override the model without editing source files, set `OPENAI_MODEL` in `.env` or your shell.
-
-Validate configuration without exposing secrets:
+Validate your configuration without printing secrets:
 
 ```bash
 python -m crypto_agent.config --check
@@ -117,23 +117,9 @@ python -m crypto_agent.config --check
 
 ---
 
-## Running Offline (No Credentials or Network Required)
+## API Provider Setup & Endpoint Testing
 
-Default `pytest` collection and execution block outbound sockets, disable `.env` reads, and inject synthetic settings automatically via `tests/conftest.py`.
-
-```bash
-python -m pytest -q
-python -m ruff check crypto_agent scripts tests
-python -m ruff format --check crypto_agent scripts tests
-python -m scripts.render_graph
-python -m scripts.demo --case compare --trace
-```
-
----
-
-## Manual Live Provider Probes
-
-These commands contact external APIs and may consume quota:
+Manual live probes contact external services and may consume API quota:
 
 ```bash
 python -m scripts.check_apis list
@@ -142,73 +128,100 @@ python -m scripts.check_apis news bitcoin
 python -m scripts.check_apis model
 ```
 
-Each command prints sanitized JSON (field names, counts, and one redacted sample) without exposing credentials or raw exceptions.
-
 ---
 
-## Tool Contracts
+## LangChain Tools
 
-All three `@tool` functions in `crypto_agent/tools.py` return strict RFC 8259 JSON strings (`allow_nan=False`) with `status`, `provider`, and UTC `retrieved_at_utc` on success, or `{"status": false, "provider": ..., "error_code": ..., "message": ...}` on failure:
+All three `@tool` functions in `crypto_agent/tools.py` return strict RFC 8259 JSON (`allow_nan=False`) with `status`, `provider`, and `retrieved_at_utc` on success, or `{"status": false, "provider": ..., "error_code": ..., "message": ...}` on failure:
 
 1. **`crypto_list_tool(limit: int = 25, randomize: bool = False)`**
-   - Bounds `limit` to `1..100`, skips malformed entries, deduplicates symbols, and samples distinct valid entries before truncation when `randomize=True`.
+   - Supports direct arrays and verified envelopes, alternate keys (`symbol`/`Symbol`/`ticker`, `name`/`Name`), bounds `limit` to `1..100`, deduplicates symbols, and samples before truncation when `randomize=True`.
 2. **`crypto_data_tool(symbol: str)`**
    - Normalizes one ticker (`strip().upper()`), preserves original provider field names, values (`0` kept distinct from `null`), currency, available metrics, and source time, and rejects mismatched coins.
-3. **`crypto_news_tool(query: str, max_items: int = 5)`**
-   - Queries English articles sorted by `publishedAt` (page 1), bounds `max_items` to `1..10`, extracts `title`, `source` (`source.name`), `url`, and `publishedAt`, deduplicates links, and reports shortages.
+3. **`crypto_news_tool(query: str = "crypto", mode: str = "top", max_items: int = 5)`**
+   - Maps modes to NewsAPI `sort_by`: `top -> publishedAt` (compatibility alias for latest available articles), `latest -> publishedAt`, `relevant -> relevancy`, `popular -> popularity`. Rejects unsupported modes.
+   - Normalizes `title`, `source` (`source.name`), `url`, `publishedAt`, truncated `description` (300 chars), and truncated `content` (500 chars), deduplicates links, reports actual `totalResults`, `returned`, `news_delay_hours`, and shortages.
 
 ---
 
-## LangGraph Workflow & Diagram
+## LangGraph Workflow & Visualization
 
-The explicit two-node ReAct graph (`START -> assistant -> tools_condition -> tools -> assistant`, ending when no tool calls remain) is exported locally to [`docs/graph.mmd`](docs/graph.mmd) without uploading to a remote renderer:
+The explicit two-node ReAct graph (`START -> assistant -> tools_condition -> tools -> assistant` / `END`) is exported locally without remote uploads:
 
 ```bash
 python -m scripts.render_graph
 cat docs/graph.mmd
 ```
 
-Optional local PNG rendering (only if Mermaid CLI `mmdc` is installed locally):
+Optional local PNG generation (requires local Mermaid CLI `mmdc`, installed manually via `npm install -g @mermaid-js/mermaid-cli`):
 
 ```bash
-mmdc -i docs/graph.mmd -o docs/graph.png
+python -m scripts.render_graph --png
 ```
 
 ---
 
-## Sample Questions & Diagnostics
+## Conversation Memory & Interactive CLI
 
-Run any of the four reference scenarios offline (default) or live (`--live`):
-
-1. **`list`:** *"Show me five random cryptocurrencies and their symbols."*
-2. **`data`:** *"Give me current data for BTC and explain the key metrics in bullets."*
-3. **`news`:** *"Give me five recent articles on Ethereum, including titles and links."*
-4. **`compare`:** *"Compare BTC and ETH with current data and three latest headlines each. Which looks stronger short-term? Keep it concise."*
-
-```bash
-# Offline fixture mode with sanitized trace
-python -m scripts.demo --case compare --trace
-
-# Live mode (uses API credits)
-python -m scripts.demo --case compare --live --trace
-```
-
----
-
-## Interactive Terminal Chat, Thread Lifecycle, Limits & Shutdown
-
-Start the interactive CLI:
+Start the interactive terminal chat:
 
 ```bash
 python -m crypto_agent
 ```
 
-- **Thread lifecycle:** Uses LangGraph `InMemorySaver` keyed by a unique `thread_id`. Only the new `HumanMessage` is submitted per turn. Memory lives in process RAM and **disappears on process exit**.
-- **Starting fresh (`/new`):** Switches to a clean `thread_id`, isolating future turns from earlier conversation history (without guaranteeing deletion of old checkpoints from RAM).
-- **Guardrails & limits:**
-  - `recursion_limit = 12` per turn (returns a friendly message on exhaustion).
-  - Maximum `8` tool calls per turn (counting parallel calls), stopping before excess calls execute and leaving zero unresolved `tool_call_id`s in saved state.
-  - Network timeouts: `30s` for FreeCryptoAPI/NewsAPI, `45s` (`max_retries=1`) for `ChatOpenAI`.
-  - **NewsAPI Developer delay:** Articles may be delayed up to **24 hours**; article `publishedAt` dates are kept separate from UTC retrieval time.
-- **Costs:** Live probes (`scripts/check_apis.py`), `scripts/demo.py --live`, and `python -m crypto_agent` invoke paid OpenAI and metered FreeCryptoAPI/NewsAPI endpoints.
-- **Shutdown:** Type `exit` or `quit` (case-insensitive), or press `Ctrl+C` or `Ctrl+D` to exit cleanly.
+### Supported CLI Commands
+- `/help` — Show available commands
+- `/new` — Start a fresh, isolated conversation thread
+- `/clear` — Clear terminal output without deleting conversation memory
+- `/history` — Show sanitized user questions and final assistant responses for the active thread
+- `/tools` — List the registered tools and their purposes
+- `/exit`, `exit`, `quit`, `Ctrl+C`, `Ctrl+D` — Exit cleanly
+
+### Example Multi-Turn Conversation
+1. `Compare XRP and DOGE using their available market data and recent news.`
+2. `Which one did you say was stronger again? Summarize the main reasons.`
+3. `What about Ethereum? Compare it with the previous two.`
+4. `/new` -> `Which one was stronger again?` (asks for clarification; no prior context).
+
+Memory is stored in process RAM via `InMemorySaver` and **disappears when the process exits**.
+
+---
+
+## Automated Offline Testing & Live Demo Testing
+
+Default `pytest` runs block outbound sockets, disable `.env` loading, and inject synthetic settings (`tests/conftest.py`):
+
+```bash
+python -m pytest -q
+python -m ruff check crypto_agent scripts tests
+python -m ruff format --check crypto_agent scripts tests
+```
+
+Run offline demo scenarios with sanitized traces (no credentials or network required):
+
+```bash
+python -m scripts.demo --case list --trace
+python -m scripts.demo --case data --trace
+python -m scripts.demo --case news --trace
+python -m scripts.demo --case compare --trace
+python -m scripts.demo --case xrp-doge --trace --detailed
+```
+
+Run live demo evaluations manually (requires valid `.env` credentials and consumes API credits):
+
+```bash
+python -m scripts.demo --case compare --live --trace
+python -m scripts.demo --case xrp-doge --live --trace
+```
+
+---
+
+## Token Optimization, API Limitations & Troubleshooting
+
+- **Token & cost optimization:** Clients, models, and compiled graphs are initialized once per process; article `description` (300 chars) and `content` (500 chars) are truncated; list sizes (`1..100`), news counts (`1..10`), tool calls per turn (`8`), and recursion steps (`12`) are bounded; token usage metadata is surfaced when returned by the model without guessing monetary prices.
+- **NewsAPI Developer limitation:** Articles may be delayed by up to **24 hours** and should never be described as live breaking news.
+- **Troubleshooting:**
+  - **HTTP 401 / 403:** Verify credentials in `.env` and provider plan entitlements.
+  - **HTTP 429:** Pause requests and respect the provider retry window.
+  - **Model errors (404 / Responses API):** Verify account access to `OPENAI_MODEL` (default `gpt-6-luna`) or set an accessible model in `OPENAI_MODEL`.
+  - **Missing PNG tool (`mmdc`):** Install `@mermaid-js/mermaid-cli` locally; Mermaid `.mmd` export always works offline with zero extra dependencies.

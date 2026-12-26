@@ -67,6 +67,37 @@ class TestConfigValidation(unittest.TestCase):
 
         self.assertEqual(settings.openai_model, DEFAULT_OPENAI_MODEL)
 
+    def test_optional_runtime_settings_parse_and_validate(self) -> None:
+        env = {
+            **SYNTHETIC_ENV,
+            "OPENAI_TIMEOUT": "60",
+            "HTTP_TIMEOUT": "20.5",
+            "MAX_TOOL_CALLS": "6",
+            "GRAPH_RECURSION_LIMIT": "10",
+            "NEWS_DEFAULT_LIMIT": "4",
+            "NEWS_MAX_ITEMS": "12",
+            "NEWS_DELAY_HOURS": "24",
+            "DEBUG": "true",
+        }
+        settings = load_settings(env=env)
+
+        self.assertEqual(settings.openai_timeout, 60.0)
+        self.assertEqual(settings.http_timeout, 20.5)
+        self.assertEqual(settings.max_tool_calls, 6)
+        self.assertEqual(settings.graph_recursion_limit, 10)
+        self.assertEqual(settings.news_default_limit, 4)
+        self.assertEqual(settings.news_max_items, 12)
+        self.assertEqual(settings.news_delay_hours, 24)
+        self.assertTrue(settings.debug)
+
+        with self.assertRaises(ConfigurationError) as bad_num:
+            load_settings(env={**SYNTHETIC_ENV, "HTTP_TIMEOUT": "not-a-number"})
+        self.assertEqual(bad_num.exception.missing_vars, ("HTTP_TIMEOUT",))
+
+        with self.assertRaises(ConfigurationError) as bad_bool:
+            load_settings(env={**SYNTHETIC_ENV, "DEBUG": "maybe"})
+        self.assertEqual(bad_bool.exception.missing_vars, ("DEBUG",))
+
     def test_missing_all_required_vars_reports_names_only(self) -> None:
         with self.assertRaises(ConfigurationError) as ctx:
             load_settings(env={})

@@ -29,6 +29,15 @@ FREECRYPTO_LIST_PATH: str = "/v1/getCryptoList"
 FREECRYPTO_DATA_PATH: str = "/v1/getData"
 DEFAULT_TIMEOUT_SECONDS: float = 30.0
 
+# NewsAPI sorting map. "top" is preserved as a compatibility alias for the
+# latest available articles (matching the original course behavior).
+NEWS_MODE_SORT_MAP: dict[str, str] = {
+    "top": "publishedAt",
+    "latest": "publishedAt",
+    "relevant": "relevancy",
+    "popular": "popularity",
+}
+
 _REDACTED: str = "[REDACTED]"
 _SECRET_QUERY_RE = re.compile(
     r"([?&](?:apiKey|api_key|token|key|access_token)=)([^&\s]+)",
@@ -235,11 +244,25 @@ class FreeCryptoClient:
             ) from exc
 
         status_code = getattr(response, "status_code", None)
+        if status_code == 400:
+            raise ProviderError(
+                "freecryptoapi",
+                "bad_request",
+                f"FreeCryptoAPI rejected the request parameters for {path} (HTTP 400).",
+                status_code=status_code,
+            )
         if status_code in (401, 403):
             raise ProviderError(
                 "freecryptoapi",
                 "auth_error",
                 f"FreeCryptoAPI rejected authentication or access (HTTP {status_code}).",
+                status_code=status_code,
+            )
+        if status_code == 404:
+            raise ProviderError(
+                "freecryptoapi",
+                "not_found",
+                f"FreeCryptoAPI reported resource not found for {path} (HTTP 404).",
                 status_code=status_code,
             )
         if status_code == 429:
@@ -641,18 +664,45 @@ class OpenAIProbeClient:
         }
 
 
+def resolve_news_sort_by(mode: str) -> tuple[str, str]:
+    """Validate a news retrieval mode and return ``(normalized_mode, sort_by)``.
+
+    ``top`` is intentionally supported as a compatibility alias for ``latest``
+    (both map to ``publishedAt``).
+    """
+    if not isinstance(mode, str) or not mode.strip():
+        supported = ", ".join(NEWS_MODE_SORT_MAP)
+        raise ProviderError(
+            "newsapi",
+            "invalid_mode",
+            f"News mode must be a non-empty string. Supported modes: {supported}.",
+        )
+    normalized = mode.strip().lower()
+    sort_by = NEWS_MODE_SORT_MAP.get(normalized)
+    if sort_by is None:
+        supported = ", ".join(NEWS_MODE_SORT_MAP)
+        raise ProviderError(
+            "newsapi",
+            "invalid_mode",
+            f"Unsupported news mode {mode!r}. Supported modes: {supported}.",
+        )
+    return normalized, sort_by
+
+
 def build_providers(
     settings: Settings,
     *,
-    timeout: float = DEFAULT_TIMEOUT_SECONDS,
+    timeout: float | None = None,
 ) -> tuple[FreeCryptoClient, NewsAPIClientAdapter, OpenAIProbeClient]:
     """Construct all three provider clients from validated ``Settings``."""
+    http_timeout = timeout if timeout is not None else settings.http_timeout
+    openai_timeout = timeout if timeout is not None else settings.openai_timeout
     return (
-        FreeCryptoClient(token=settings.freecrypto_token, timeout=timeout),
-        NewsAPIClientAdapter(api_key=settings.newsapi_key, timeout=timeout),
+        FreeCryptoClient(token=settings.freecrypto_token, timeout=http_timeout),
+        NewsAPIClientAdapter(api_key=settings.newsapi_key, timeout=http_timeout),
         OpenAIProbeClient(
             api_key=settings.openai_api_key,
             model=settings.model,
-            timeout=timeout,
+            timeout=openai_timeout,
         ),
     )

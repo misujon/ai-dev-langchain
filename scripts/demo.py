@@ -1,4 +1,4 @@
-"""One-turn diagnostic runner for the four course demo scenarios.
+"""One-turn diagnostic runner for the course demo scenarios.
 
 Defaults strictly to offline fixtures so running ``scripts.demo`` never makes
 external API calls unless ``--live`` is passed explicitly.
@@ -8,6 +8,7 @@ Usage:
     python -m scripts.demo --case data --trace
     python -m scripts.demo --case news --trace
     python -m scripts.demo --case compare --trace
+    python -m scripts.demo --case xrp-doge --trace
     python -m scripts.demo --case compare --live --trace
 """
 
@@ -17,6 +18,7 @@ import argparse
 import json
 import random
 import sys
+import time
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from typing import Any, TextIO
@@ -30,6 +32,7 @@ from crypto_agent.providers import (
     FreeCryptoClient,
     NewsAPIClientAdapter,
     ProviderError,
+    redact_sample,
     sanitize_text,
 )
 from crypto_agent.tools import create_crypto_tools
@@ -41,6 +44,11 @@ DEMO_QUESTIONS: dict[str, str] = {
     "compare": (
         "Compare BTC and ETH with current data and three latest headlines each. "
         "Which looks stronger short-term? Keep it concise."
+    ),
+    "xrp-doge": (
+        "Look at the most recent available news for both XRP and DOGE, "
+        "retrieve their market information and compare their current market "
+        "conditions. Which one appears stronger based on the available evidence?"
     ),
 }
 
@@ -59,7 +67,7 @@ class FixtureFreeCryptoClient:
                 {"symbol": "SOL", "name": "Solana"},
                 {"symbol": "ADA", "name": "Cardano"},
                 {"symbol": "XRP", "name": "XRP"},
-                {"symbol": "AVAX", "name": "Avalanche"},
+                {"symbol": "DOGE", "name": "Dogecoin"},
                 {"symbol": "LINK", "name": "Chainlink"},
                 {"symbol": "DOT", "name": "Polkadot"},
             ],
@@ -86,6 +94,26 @@ class FixtureFreeCryptoClient:
                 "currency": "USD",
                 "date": "2026-12-26 23:55:00",
             },
+            "XRP": {
+                "symbol": "XRP",
+                "last": 2.35,
+                "lowest": 2.21,
+                "highest": 2.42,
+                "daily_change_percentage": 3.2,
+                "volume": 4100000000,
+                "currency": "USD",
+                "date": "2026-12-26 23:55:00",
+            },
+            "DOGE": {
+                "symbol": "DOGE",
+                "last": 0.34,
+                "lowest": 0.33,
+                "highest": 0.35,
+                "daily_change_percentage": 0.6,
+                "volume": 1900000000,
+                "currency": "USD",
+                "date": "2026-12-26 23:55:00",
+            },
         }
         if normalized not in fixtures:
             raise ProviderError(
@@ -102,28 +130,27 @@ class FixtureNewsClient:
     def get_everything(self, query: str, **kwargs: Any) -> dict[str, Any]:
         lowered = query.strip().lower()
         if "eth" in lowered:
-            articles = [
-                {
-                    "title": f"Ethereum network milestone #{i}",
-                    "source": {"id": None, "name": f"EthDesk {i}"},
-                    "url": f"https://example.test/eth-news-{i}",
-                    "publishedAt": f"2026-12-25T1{i}:00:00Z",
-                }
-                for i in range(1, 6)
-            ]
+            prefix, slug, desk = "Ethereum network milestone", "eth", "EthDesk"
         elif "btc" in lowered or "bitcoin" in lowered:
-            articles = [
-                {
-                    "title": f"Bitcoin market report #{i}",
-                    "source": {"id": None, "name": f"BtcDesk {i}"},
-                    "url": f"https://example.test/btc-news-{i}",
-                    "publishedAt": f"2026-12-25T1{i}:00:00Z",
-                }
-                for i in range(1, 6)
-            ]
+            prefix, slug, desk = "Bitcoin market report", "btc", "BtcDesk"
+        elif "xrp" in lowered:
+            prefix, slug, desk = "XRP liquidity update", "xrp", "XrpDesk"
+        elif "doge" in lowered:
+            prefix, slug, desk = "Dogecoin community update", "doge", "DogeDesk"
         else:
-            articles = []
+            return {"status": "ok", "totalResults": 0, "articles": []}
 
+        articles = [
+            {
+                "title": f"{prefix} #{i}",
+                "source": {"id": None, "name": f"{desk} {i}"},
+                "url": f"https://example.test/{slug}-news-{i}",
+                "publishedAt": f"2026-12-25T1{i}:00:00Z",
+                "description": f"Summary coverage for {prefix} #{i}.",
+                "content": f"Detailed reporting excerpt for {prefix} #{i}.",
+            }
+            for i in range(1, 6)
+        ]
         return {
             "status": "ok",
             "totalResults": len(articles),
@@ -172,7 +199,11 @@ class ScriptedDemoModel:
                     tool_calls=[
                         {
                             "name": "crypto_news_tool",
-                            "args": {"query": "Ethereum", "max_items": 5},
+                            "args": {
+                                "query": "Ethereum",
+                                "mode": "latest",
+                                "max_items": 5,
+                            },
                             "id": "demo_call_news_eth",
                         }
                     ],
@@ -193,18 +224,51 @@ class ScriptedDemoModel:
                         },
                         {
                             "name": "crypto_news_tool",
-                            "args": {"query": "Bitcoin", "max_items": 3},
+                            "args": {
+                                "query": "Bitcoin",
+                                "mode": "latest",
+                                "max_items": 3,
+                            },
                             "id": "demo_call_cmp_btc_news",
                         },
                         {
                             "name": "crypto_news_tool",
-                            "args": {"query": "Ethereum", "max_items": 3},
+                            "args": {
+                                "query": "Ethereum",
+                                "mode": "latest",
+                                "max_items": 3,
+                            },
                             "id": "demo_call_cmp_eth_news",
                         },
                     ],
                 )
+            if self.case == "xrp-doge":
+                return AIMessage(
+                    content="",
+                    tool_calls=[
+                        {
+                            "name": "crypto_data_tool",
+                            "args": {"symbol": "XRP"},
+                            "id": "demo_call_xrp_data",
+                        },
+                        {
+                            "name": "crypto_data_tool",
+                            "args": {"symbol": "DOGE"},
+                            "id": "demo_call_doge_data",
+                        },
+                        {
+                            "name": "crypto_news_tool",
+                            "args": {"query": "XRP", "mode": "latest", "max_items": 3},
+                            "id": "demo_call_xrp_news",
+                        },
+                        {
+                            "name": "crypto_news_tool",
+                            "args": {"query": "DOGE", "mode": "latest", "max_items": 3},
+                            "id": "demo_call_doge_news",
+                        },
+                    ],
+                )
 
-        # Second step: synthesize strictly from ToolMessages returned by real tools.
         tool_outputs = [
             json.loads(str(m.content)) for m in messages if isinstance(m, ToolMessage)
         ]
@@ -223,15 +287,15 @@ def _format_evidence_response(
         lines.append(
             f"- Retrieved {len(coins)} distinct cryptocurrencies from {doc.get('provider')}."
         )
-        lines.append("\nData")
+        lines.append("\nMarket Data")
         lines.append(f"- Retrieved (UTC): {doc.get('retrieved_at_utc')}")
         for coin in coins:
             lines.append(f"- {coin['symbol']}: {coin['name']}")
-        lines.append("\nWhat it means")
+        lines.append("\nWhat It Means")
         lines.append(
             "- These entries are supported symbols returned by the list endpoint."
         )
-        lines.append("\nNext steps")
+        lines.append("\nNext Steps")
         lines.append("- Request current market metrics or news for any symbol above.")
         return "\n".join(lines)
 
@@ -241,17 +305,17 @@ def _format_evidence_response(
         lines.append(
             f"- Current {doc.get('requested_symbol')} market metrics from {doc.get('provider')}."
         )
-        lines.append("\nData")
+        lines.append("\nMarket Data")
         lines.append(f"- Currency: {doc.get('currency')}")
         lines.append(f"- Source as-of time: {doc.get('source_time')}")
         lines.append(f"- Retrieved (UTC): {doc.get('retrieved_at_utc')}")
         for key, value in metrics.items():
             lines.append(f"- {key}: {value}")
-        lines.append("\nWhat it means")
+        lines.append("\nWhat It Means")
         lines.append(
             "- Figures reflect the latest provider snapshot; no forecast is implied."
         )
-        lines.append("\nNext steps")
+        lines.append("\nNext Steps")
         lines.append("- Compare with another asset or request dated news context.")
         return "\n".join(lines)
 
@@ -262,26 +326,28 @@ def _format_evidence_response(
             f"- Found {len(articles)} recent articles for {doc.get('query')} "
             "(NewsAPI Developer plan may be delayed up to 24 hours)."
         )
-        lines.append("\nData")
+        lines.append("\nLatest Available News")
         lines.append(f"- Retrieved (UTC): {doc.get('retrieved_at_utc')}")
         for art in articles:
             lines.append(
                 f"- {art['title']} | {art['source']} | {art['publishedAt']} | {art['url']}"
             )
-        lines.append("\nWhat it means")
+        lines.append("\nWhat It Means")
         lines.append("- Headlines provide dated context rather than price causation.")
-        lines.append("\nNext steps")
+        lines.append("\nNext Steps")
         lines.append("- Combine with current coin metrics for a fuller picture.")
         return "\n".join(lines)
 
-    # compare
+    # compare or xrp-doge
     data_docs = [d for d in tool_outputs if "requested_symbol" in d]
     news_docs = [d for d in tool_outputs if "articles" in d]
+    symbols = [d["requested_symbol"] for d in data_docs]
+    pair_label = " and ".join(symbols) if symbols else "selected assets"
     lines.append(
-        "- Observed short-term metrics and dated headlines for BTC and ETH "
+        f"- Observed short-term metrics and dated headlines for {pair_label} "
         "(observations only; not a forecast or trade recommendation)."
     )
-    lines.append("\nData")
+    lines.append("\nMarket Data")
     for doc in data_docs:
         metrics = doc.get("available_metrics", {})
         lines.append(
@@ -289,32 +355,37 @@ def _format_evidence_response(
             f"retrieved {doc.get('retrieved_at_utc')}): last={metrics.get('last')}, "
             f"daily_change_percentage={metrics.get('daily_change_percentage')}"
         )
+    lines.append("\nLatest Available News")
     for doc in news_docs:
         lines.append(
-            f"- News ({doc.get('query')}, retrieved {doc.get('retrieved_at_utc')}, "
+            f"- {doc.get('query')} (mode={doc.get('mode')}, retrieved {doc.get('retrieved_at_utc')}, "
             "subject to NewsAPI Developer 24-hour delay):"
         )
         for art in doc.get("articles", []):
             lines.append(
                 f"  - {art['title']} | {art['source']} | {art['publishedAt']} | {art['url']}"
             )
-    lines.append("\nWhat it means")
-    lines.append(
-        "- On matching USD daily_change_percentage snapshots, observed short-term "
-        "percentage change is higher for BTC than ETH; this describes past snapshots "
-        "only and does not predict future performance."
-    )
-    lines.append("\nNext steps")
+    lines.append("\nWhat It Means")
+    if len(data_docs) >= 2:
+        first, second = data_docs[0], data_docs[1]
+        c1 = first.get("available_metrics", {}).get("daily_change_percentage")
+        c2 = second.get("available_metrics", {}).get("daily_change_percentage")
+        if isinstance(c1, (int, float)) and isinstance(c2, (int, float)):
+            stronger = (
+                first["requested_symbol"] if c1 >= c2 else second["requested_symbol"]
+            )
+            lines.append(
+                f"- On matching USD daily_change_percentage snapshots, observed "
+                f"short-term momentum is stronger for {stronger}; this reflects "
+                "past snapshots only and does not predict future returns."
+            )
+    lines.append("\nNext Steps")
     lines.append("- Ask follow-up questions to inspect another symbol or metric.")
     return "\n".join(lines)
 
 
 def extract_final_text(messages: Sequence[BaseMessage]) -> str:
-    """Extract visible text from the final non-tool-call AIMessage.
-
-    Supports plain strings and Responses API text content blocks while ignoring
-    reasoning blocks or tool-call placeholders.
-    """
+    """Extract visible text from the final non-tool-call AIMessage."""
     for msg in reversed(messages):
         if not isinstance(msg, AIMessage):
             continue
@@ -353,22 +424,52 @@ def _count_tool_results(payload: Mapping[str, Any]) -> int:
     return 1
 
 
+def extract_token_usage(messages: Sequence[BaseMessage]) -> dict[str, int] | None:
+    """Aggregate token usage metadata from ``AIMessage`` objects when present."""
+    input_tokens = 0
+    output_tokens = 0
+    total_tokens = 0
+    found = False
+
+    for msg in messages:
+        if not isinstance(msg, AIMessage):
+            continue
+        usage = getattr(msg, "usage_metadata", None)
+        if isinstance(usage, Mapping):
+            found = True
+            input_tokens += int(usage.get("input_tokens", 0) or 0)
+            output_tokens += int(usage.get("output_tokens", 0) or 0)
+            total_tokens += int(usage.get("total_tokens", 0) or 0)
+
+    if not found:
+        return None
+    return {
+        "input_tokens": input_tokens,
+        "output_tokens": output_tokens,
+        "total_tokens": total_tokens,
+    }
+
+
 def build_sanitized_trace(
     messages: Sequence[BaseMessage],
     *,
     secrets: Sequence[str] = (),
+    detailed: bool = False,
 ) -> list[dict[str, Any]]:
     """Build a secret-free, reasoning-free trace summary of graph messages."""
     trace: list[dict[str, Any]] = []
     for msg in messages:
         entry: dict[str, Any] = {"type": type(msg).__name__}
-        if isinstance(msg, AIMessage):
+        if isinstance(msg, HumanMessage):
+            entry["content"] = sanitize_text(str(msg.content), secrets=secrets)
+        elif isinstance(msg, AIMessage):
             calls = getattr(msg, "tool_calls", None) or []
             if calls:
                 entry["tool_calls"] = [
                     {
                         "name": str(c.get("name", "")),
                         "id": str(c.get("id", "")),
+                        "args": redact_sample(c.get("args"), secrets=secrets),
                     }
                     for c in calls
                     if isinstance(c, Mapping)
@@ -390,6 +491,8 @@ def build_sanitized_trace(
                         str(parsed["error_code"]),
                         secrets=secrets,
                     )
+                if detailed:
+                    entry["payload"] = redact_sample(parsed, secrets=secrets)
         trace.append(entry)
     return trace
 
@@ -398,6 +501,7 @@ def run_demo_case(
     case: str,
     *,
     live: bool = False,
+    detailed: bool = False,
     settings: Settings | None = None,
     freecrypto_client: Any | None = None,
     news_client: Any | None = None,
@@ -411,10 +515,19 @@ def run_demo_case(
     if live:
         active_settings = settings if settings is not None else load_settings()
         fc = freecrypto_client or FreeCryptoClient(
-            token=active_settings.freecrypto_token
+            token=active_settings.freecrypto_token,
+            timeout=active_settings.http_timeout,
         )
-        news = news_client or NewsAPIClientAdapter(api_key=active_settings.newsapi_key)
-        tools = create_crypto_tools(fc, news)
+        news = news_client or NewsAPIClientAdapter(
+            api_key=active_settings.newsapi_key,
+            timeout=active_settings.http_timeout,
+        )
+        tools = create_crypto_tools(
+            fc,
+            news,
+            news_max_items_limit=active_settings.news_max_items,
+            news_delay_hours=active_settings.news_delay_hours,
+        )
         analyst = build_analyst(active_settings, tools, chat_model=chat_model)
         mode = "live"
     else:
@@ -431,6 +544,8 @@ def run_demo_case(
             news,
             rng=random.Random(42),
             clock=lambda: FIXTURE_UTC,
+            news_max_items_limit=active_settings.news_max_items,
+            news_delay_hours=active_settings.news_delay_hours,
         )
         analyst = build_analyst(
             active_settings,
@@ -444,9 +559,22 @@ def run_demo_case(
         active_settings.freecrypto_token,
         active_settings.newsapi_key,
     )
-    react_graph = compile_react_graph(analyst, checkpointer=None)
-    result = invoke_graph(react_graph, [HumanMessage(content=question)])
+    react_graph = compile_react_graph(
+        analyst,
+        checkpointer=None,
+        max_tool_calls_per_turn=active_settings.max_tool_calls,
+    )
+
+    started = time.perf_counter()
+    result = invoke_graph(
+        react_graph,
+        [HumanMessage(content=question)],
+        recursion_limit=active_settings.graph_recursion_limit,
+    )
+    duration_ms = round((time.perf_counter() - started) * 1000.0, 2)
+
     messages = result["messages"]
+    tool_call_count = sum(1 for m in messages if isinstance(m, ToolMessage))
     final_response = sanitize_text(
         extract_final_text(messages),
         secrets=secrets,
@@ -456,7 +584,14 @@ def run_demo_case(
         "mode": mode,
         "case": case,
         "question": question,
-        "trace": build_sanitized_trace(messages, secrets=secrets),
+        "duration_ms": duration_ms,
+        "tool_call_count": tool_call_count,
+        "token_usage": extract_token_usage(messages),
+        "trace": build_sanitized_trace(
+            messages,
+            secrets=secrets,
+            detailed=detailed,
+        ),
         "final_response": final_response,
     }
 
@@ -484,7 +619,12 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--trace",
         action="store_true",
-        help="Print sanitized message types, tool names, call IDs, and result counts.",
+        help="Print sanitized message types, tool names, args, call IDs, counts, and timing.",
+    )
+    parser.add_argument(
+        "--detailed",
+        action="store_true",
+        help="Include redacted normalized tool payloads inside --trace output.",
     )
     return parser
 
@@ -509,6 +649,7 @@ def main(
         outcome = run_demo_case(
             args.case,
             live=args.live,
+            detailed=args.detailed,
             settings=settings,
             freecrypto_client=freecrypto_client,
             news_client=news_client,
@@ -534,7 +675,14 @@ def main(
             )
         return 1
 
-    print(f"Mode: {outcome['mode']} | Case: {outcome['case']}", file=stdout)
+    print(
+        f"Mode: {outcome['mode']} | Case: {outcome['case']} | "
+        f"Tool calls: {outcome['tool_call_count']} | "
+        f"Duration: {outcome['duration_ms']} ms",
+        file=stdout,
+    )
+    if outcome["token_usage"] is not None:
+        print(f"Token usage: {json.dumps(outcome['token_usage'])}", file=stdout)
     if args.trace:
         print("Trace:", file=stdout)
         print(json.dumps(outcome["trace"], indent=2, ensure_ascii=True), file=stdout)

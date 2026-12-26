@@ -298,6 +298,31 @@ class TestReActGraph(unittest.TestCase):
         self.assertIn("tools", mermaid)
         self.assertIn("__end__", mermaid)
 
+    def test_render_local_png_reports_manual_install_when_mmdc_missing(self) -> None:
+        from pathlib import Path
+
+        from scripts.render_graph import render_local_png
+
+        ok, msg = render_local_png(
+            Path("docs/graph.mmd"),
+            Path("docs/graph.png"),
+            which_fn=lambda _: None,
+        )
+        self.assertFalse(ok)
+        self.assertIn("mermaid-cli", msg)
+
+        class _FakeProc:
+            returncode = 0
+
+        ok_present, msg_present = render_local_png(
+            Path("docs/graph.mmd"),
+            Path("docs/graph.png"),
+            which_fn=lambda _: "/usr/local/bin/mmdc",
+            run_fn=lambda *a, **kw: _FakeProc(),
+        )
+        self.assertTrue(ok_present)
+        self.assertIn("docs/graph.png", msg_present)
+
 
 if __name__ == "__main__":
     unittest.main()

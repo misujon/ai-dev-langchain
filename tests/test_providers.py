@@ -182,9 +182,12 @@ class TestFreeCryptoClient(unittest.TestCase):
 
     def test_http_error_mapping(self) -> None:
         for status, expected_code in (
+            (400, "bad_request"),
             (401, "auth_error"),
             (403, "auth_error"),
+            (404, "not_found"),
             (429, "rate_limited"),
+            (500, "http_error"),
             (502, "http_error"),
         ):
             session = _RecordingSession(response=_FakeResponse(status_code=status))

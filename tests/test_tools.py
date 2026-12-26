@@ -346,6 +346,59 @@ class TestCryptoNewsTool(unittest.TestCase):
             self.assertFalse(err_doc["status"])
             self.assertEqual(err_doc["error_code"], "invalid_max_items")
 
+    def test_news_modes_default_invocation_and_text_truncation(self) -> None:
+        long_desc = "A" * 400
+        long_content = "B" * 700
+        news_client = _StubNewsClient(
+            payload={
+                "status": "ok",
+                "totalResults": 99,
+                "articles": [
+                    {
+                        "title": "Crypto overview",
+                        "source": {"name": "Desk"},
+                        "url": "https://example.test/c1",
+                        "publishedAt": "2026-12-26T00:00:00Z",
+                        "description": long_desc,
+                        "content": long_content,
+                    }
+                ],
+            }
+        )
+        news_tool = _build_tools(news_client=news_client)["crypto_news_tool"]
+
+        # Default empty invocation works (query="crypto", mode="top", max_items=5).
+        default_doc = json.loads(news_tool.invoke({}))
+        self.assertTrue(default_doc["status"])
+        self.assertEqual(default_doc["query"], "crypto")
+        self.assertEqual(default_doc["mode"], "top")
+        self.assertEqual(default_doc["totalResults"], 99)
+        self.assertEqual(default_doc["returned"], 1)
+        self.assertLessEqual(len(default_doc["articles"][0]["description"]), 300)
+        self.assertLessEqual(len(default_doc["articles"][0]["content"]), 500)
+
+        # Verify exact NewsAPI sort_by mapping for all 4 modes.
+        expected_sorts = {
+            "top": "publishedAt",
+            "latest": "publishedAt",
+            "relevant": "relevancy",
+            "popular": "popularity",
+        }
+        for mode, expected_sort in expected_sorts.items():
+            doc = json.loads(
+                news_tool.invoke({"query": "ethereum", "mode": mode, "max_items": 2})
+            )
+            self.assertTrue(doc["status"])
+            self.assertEqual(doc["mode"], mode)
+            self.assertEqual(news_client.calls[-1]["sort_by"], expected_sort)
+
+        # Invalid mode returns a friendly validation error.
+        invalid_doc = json.loads(
+            news_tool.invoke({"query": "ethereum", "mode": "unsupported"})
+        )
+        self.assertFalse(invalid_doc["status"])
+        self.assertEqual(invalid_doc["error_code"], "invalid_mode")
+
 
 if __name__ == "__main__":
     unittest.main()

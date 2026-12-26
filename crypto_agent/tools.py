@@ -27,7 +27,12 @@ from crypto_agent.providers import (
     FreeCryptoClient,
     NewsAPIClientAdapter,
     ProviderError,
+    resolve_news_sort_by,
 )
+
+MAX_DESCRIPTION_CHARS: int = 300
+MAX_CONTENT_CHARS: int = 500
+DEFAULT_NEWS_DELAY_HOURS: int = 24
 
 LIST_ENVELOPE_KEYS: tuple[str, ...] = (
     "symbols",
@@ -172,12 +177,26 @@ def _extract_data_records(payload: Any) -> list[Mapping[str, Any]] | None:
     return None
 
 
+def _truncate_text(value: Any, max_chars: int) -> str | None:
+    """Return stripped text bounded to ``max_chars`` or ``None`` if empty."""
+    if not isinstance(value, str):
+        return None
+    cleaned = " ".join(value.split())
+    if not cleaned:
+        return None
+    if len(cleaned) <= max_chars:
+        return cleaned
+    return f"{cleaned[: max_chars - 3].rstrip()}..."
+
+
 def create_crypto_tools(
     freecrypto_client: FreeCryptoClient,
     news_client: NewsAPIClientAdapter,
     *,
     rng: random.Random | None = None,
     clock: Callable[[], datetime] | None = None,
+    news_max_items_limit: int = 10,
+    news_delay_hours: int = DEFAULT_NEWS_DELAY_HOURS,
 ) -> list[BaseTool]:
     """Create the three validated LangChain tools bound to injected clients.
 
@@ -407,19 +426,30 @@ def create_crypto_tools(
         )
 
     @tool
-    def crypto_news_tool(query: str, max_items: int = 5) -> str:
+    def crypto_news_tool(
+        query: str = "crypto",
+        mode: str = "top",
+        max_items: int = 5,
+    ) -> str:
         """Fetch recent English cryptocurrency news articles from NewsAPI.
 
         Args:
-            query: Non-empty search query (e.g., ``Bitcoin`` or ``Ethereum``).
-            max_items: Maximum number of unique articles to return (1 to 10, default 5).
+            query: Non-empty search query (default ``"crypto"``).
+            mode: Sorting mode: ``"top"`` (compatibility alias for latest available
+                articles), ``"latest"`` (``publishedAt``), ``"relevant"``
+                (``relevancy``), or ``"popular"`` (``popularity``).
+            max_items: Maximum number of unique articles to return (1 to
+                configured maximum, default 5).
 
         Returns:
-            A strict JSON string containing ``status``, ``provider``, ``retrieved_at_utc``,
-            ``query``, ``requested_items``, ``totalResults``, ``returned``, ``shortage``,
-            ``shortage_note``, and ``articles`` (each with ``title``, ``source``, ``url``,
-            and ``publishedAt``), or ``status=false`` with ``error_code`` and ``message``
-            on failure.
+            A strict JSON string containing ``status``, ``provider``,
+            ``retrieved_at_utc``, ``query``, ``mode``, ``requested_items``,
+            ``totalResults``, ``returned``, ``news_delay_hours``,
+            ``freshness_note``, ``shortage``, ``shortage_note``, and
+            ``articles`` (each with ``title``, ``source``, ``url``,
+            ``publishedAt``, truncated ``description``, and truncated
+            ``content``), or ``status=false`` with ``error_code`` and
+            ``message`` on failure.
         """
         if not isinstance(query, str) or not query.strip():
             return _error_json(
@@ -427,19 +457,31 @@ def create_crypto_tools(
                 "invalid_query",
                 "Parameter 'query' must be a non-empty string.",
             )
-        if not _is_valid_int(max_items) or max_items < 1 or max_items > 10:
+        if (
+            not _is_valid_int(max_items)
+            or max_items < 1
+            or max_items > news_max_items_limit
+        ):
             return _error_json(
                 "newsapi",
                 "invalid_max_items",
-                "Parameter 'max_items' must be an integer between 1 and 10.",
+                (
+                    f"Parameter 'max_items' must be an integer between 1 and "
+                    f"{news_max_items_limit}."
+                ),
             )
+
+        try:
+            normalized_mode, sort_by = resolve_news_sort_by(mode)
+        except ProviderError as exc:
+            return _error_json(exc.provider, exc.code, exc.message)
 
         cleaned_query = query.strip()
         try:
             payload = news_client.get_everything(
                 cleaned_query,
                 language="en",
-                sort_by="publishedAt",
+                sort_by=sort_by,
                 page=1,
                 allow_empty=True,
             )
@@ -460,9 +502,8 @@ def create_crypto_tools(
                 "NewsAPI response is missing an 'articles' list.",
             )
 
-        total_results = payload.get("totalResults")
-        if not _is_valid_int(total_results):
-            total_results = len(raw_articles)
+        raw_total = payload.get("totalResults")
+        total_results: int | None = raw_total if _is_valid_int(raw_total) else None
 
         articles: list[dict[str, str | None]] = []
         seen_urls: set[str] = set()
@@ -504,6 +545,14 @@ def create_crypto_tools(
                     "source": source_name,
                     "url": cleaned_url,
                     "publishedAt": published_at,
+                    "description": _truncate_text(
+                        item.get("description"),
+                        MAX_DESCRIPTION_CHARS,
+                    ),
+                    "content": _truncate_text(
+                        item.get("content"),
+                        MAX_CONTENT_CHARS,
+                    ),
                 }
             )
             if len(articles) >= max_items:
@@ -516,6 +565,12 @@ def create_crypto_tools(
             if shortage
             else None
         )
+        freshness_note = (
+            f"NewsAPI Developer results may be delayed by up to {news_delay_hours} "
+            "hours and should not be described as live breaking news."
+            if news_delay_hours > 0
+            else "Verify article publishedAt timestamps separately from retrieval time."
+        )
 
         return _strict_dumps(
             {
@@ -523,9 +578,12 @@ def create_crypto_tools(
                 "provider": "newsapi",
                 "retrieved_at_utc": _utc_timestamp(clock),
                 "query": cleaned_query,
+                "mode": normalized_mode,
                 "requested_items": max_items,
                 "totalResults": total_results,
                 "returned": len(articles),
+                "news_delay_hours": news_delay_hours,
+                "freshness_note": freshness_note,
                 "shortage": shortage,
                 "shortage_note": shortage_note,
                 "articles": articles,
